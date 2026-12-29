@@ -1,0 +1,159 @@
+name: HIT Windows Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "payload/**"
+      - ".github/workflows/windows-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout build workflow and source payload
+        uses: actions/checkout@v4
+
+      - name: Validate and extract HIT source payload
+        shell: pwsh
+        run: |
+          $manifest = Get-Content ".\payload\manifest.json" -Raw | ConvertFrom-Json
+          $parts = Get-ChildItem ".\payload" -Filter "part-*.b64" | Sort-Object Name
+          if ($parts.Count -ne [int]$manifest.parts) {
+            throw "Source payload is incomplete: found $($parts.Count), expected $($manifest.parts)"
+          }
+          $encoded = ($parts | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join ""
+          $bytes = [Convert]::FromBase64String($encoded)
+          [IO.File]::WriteAllBytes("$PWD\HIT_SOURCE_PAYLOAD.zip", $bytes)
+          $actualHash = (Get-FileHash ".\HIT_SOURCE_PAYLOAD.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $manifest.sha256.ToLowerInvariant()) {
+            throw "Source payload SHA-256 mismatch. Expected $($manifest.sha256), got $actualHash"
+          }
+          New-Item -ItemType Directory -Force -Path ".\source" | Out-Null
+          Expand-Archive -Path ".\HIT_SOURCE_PAYLOAD.zip" -DestinationPath ".\source" -Force
+
+      - name: Set up 64-bit Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+          cache: pip
+          cache-dependency-path: source/requirements.txt
+
+      - name: Install Tesseract OCR and English trained data
+        shell: pwsh
+        run: |
+          choco install tesseract --version=5.5.3.20260724 --yes --no-progress
+          $tesseractDir = Join-Path $env:ProgramFiles "Tesseract-OCR"
+          if (!(Test-Path (Join-Path $tesseractDir "tesseract.exe"))) {
+            throw "Tesseract executable was not installed at $tesseractDir"
+          }
+          if (!(Test-Path (Join-Path $tesseractDir "tessdata\eng.traineddata"))) {
+            throw "Tesseract English language data is missing"
+          }
+          "TESSERACT_DIR=$tesseractDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CI=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install application and test dependencies
+        working-directory: source
+        run: |
+          py -3.12 -m pip install --upgrade pip
+          py -3.12 -m pip install -r requirements.txt -r requirements-test.txt pyinstaller==6.19.0
+
+      - name: Run complete HIT test suite
+        working-directory: source
+        run: py -3.12 -m unittest discover -s tests -v
+
+      - name: Verify source release contents
+        working-directory: source
+        run: py -3.12 tools/verify_release.py
+
+      - name: Build Windows onedir EXE and _internal directory
+        working-directory: source
+        run: cmd /c build_windows.bat
+
+      - name: Run frozen EXE dependency and database self-test
+        shell: pwsh
+        working-directory: source
+        run: |
+          $exe = ".\dist\HIT_Gopal_LAB_v2_14_1\HIT_Gopal_LAB_v2_14_1.exe"
+          $env:HIT_SELF_TEST_REPORT = "$PWD\frozen_self_test.json"
+          $process = Start-Process -FilePath $exe -ArgumentList "--self-test" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $env:HIT_SELF_TEST_REPORT) { Get-Content $env:HIT_SELF_TEST_REPORT }
+            throw "Frozen HIT self-test failed with exit code $($process.ExitCode)"
+          }
+          Get-Content $env:HIT_SELF_TEST_REPORT
+          $report = Get-Content $env:HIT_SELF_TEST_REPORT -Raw | ConvertFrom-Json
+          if (!$report.ok) { throw "Frozen HIT self-test did not pass" }
+
+      - name: Render all nine workspaces in the frozen EXE
+        shell: pwsh
+        working-directory: source
+        run: |
+          $exe = ".\dist\HIT_Gopal_LAB_v2_14_1\HIT_Gopal_LAB_v2_14_1.exe"
+          $env:HIT_UI_TEST_REPORT = "$PWD\frozen_ui_smoke.json"
+          $process = Start-Process -FilePath $exe -ArgumentList "--ui-smoke-test" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $env:HIT_UI_TEST_REPORT) { Get-Content $env:HIT_UI_TEST_REPORT }
+            throw "Frozen HIT UI smoke test failed with exit code $($process.ExitCode)"
+          }
+          Get-Content $env:HIT_UI_TEST_REPORT
+          $report = Get-Content $env:HIT_UI_TEST_REPORT -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.pages.Count -ne 9) { throw "Not all nine HIT workspaces rendered" }
+
+      - name: Assemble complete Windows application ZIP
+        shell: pwsh
+        working-directory: source
+        run: |
+          $sourceDist = ".\dist\HIT_Gopal_LAB_v2_14_1"
+          $stageRoot = "$PWD\release"
+          $appFolder = "$stageRoot\HIT_Gopal_LAB_v2_14_1"
+          New-Item -ItemType Directory -Force -Path $appFolder | Out-Null
+          Copy-Item "$sourceDist\*" $appFolder -Recurse -Force
+          @'
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          start "HIT LAB 2.14.1" "%~dp0HIT_Gopal_LAB_v2_14_1.exe"
+          endlocal
+          '@ | Set-Content "$appFolder\RUN_HIT.bat" -Encoding ascii
+          Copy-Item ".\README.md" $appFolder
+          Copy-Item ".\START_HERE.txt" $appFolder
+          Copy-Item ".\IMPLEMENTATION_STATUS.md" $appFolder
+          Copy-Item "$PWD\frozen_self_test.json" $appFolder
+          Copy-Item "$PWD\frozen_ui_smoke.json" $appFolder
+          $zip = "$stageRoot\HIT_Gopal_LAB_v2_14_1_Windows.zip"
+          Compress-Archive -Path $appFolder -DestinationPath $zip -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          $size = (Get-Item $zip).Length
+          "ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_SIZE=$size" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Windows application ZIP size: $size bytes"
+          Write-Host "SHA-256: $hash"
+
+      - name: Upload complete Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: HIT_Gopal_LAB_v2_14_1_Windows
+          path: source/release/HIT_Gopal_LAB_v2_14_1_Windows.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish build summary
+        shell: pwsh
+        run: |
+          @"
+          ## HIT LAB 2.14.1 Windows build completed
+          - Executable: HIT_Gopal_LAB_v2_14_1.exe
+          - Distribution: EXE + complete _internal folder + bundled Tesseract OCR + five individual offline collectors
+          - ZIP size: $env:ZIP_SIZE bytes
+          - SHA-256: $env:ZIP_SHA256
+          - Unit tests, frozen dependency/database self-test, and nine-workspace UI smoke test: passed
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
