@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "payload/HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
+      - "payload/manifest.json"
   workflow_dispatch:
 
 permissions:
@@ -18,14 +18,23 @@ jobs:
       - name: Checkout HIT source payload
         uses: actions/checkout@v4
 
-      - name: Verify and extract source payload
+      - name: Verify and reconstruct source payload
         shell: pwsh
         run: |
-          $sourceZip = ".\payload\HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
-          if (!(Test-Path $sourceZip)) { throw "HIT source payload ZIP is missing." }
-          $expectedHash = "613b3a02a03cc943dec0f9adb9332ea0bc7874336560be1dd18727ba7c6c3e1e"
+          $manifest = Get-Content ".\payload\manifest.json" -Raw | ConvertFrom-Json
+          $parts = Get-ChildItem ".\payload" -Filter "part-*.b64" | Sort-Object Name
+          if ($parts.Count -ne [int]$manifest.parts) {
+            throw "Payload parts incomplete: found $($parts.Count), expected $($manifest.parts)"
+          }
+          $encoded = ($parts | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join ""
+          if ($encoded.Length -ne [int]$manifest.base64_chars) { throw "Payload base64 length mismatch." }
+          $bytes = [Convert]::FromBase64String($encoded)
+          $sourceZip = "$PWD\HIT_SOURCE_PAYLOAD.zip"
+          [IO.File]::WriteAllBytes($sourceZip, $bytes)
           $actualHash = (Get-FileHash $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) { throw "HIT source payload SHA-256 mismatch. Expected $expectedHash, got $actualHash" }
+          if ($actualHash -ne $manifest.sha256.ToLowerInvariant()) {
+            throw "Source payload SHA-256 mismatch. Expected $($manifest.sha256), got $actualHash"
+          }
           New-Item -ItemType Directory -Force -Path ".\source" | Out-Null
           Expand-Archive -Path $sourceZip -DestinationPath ".\source" -Force
 
