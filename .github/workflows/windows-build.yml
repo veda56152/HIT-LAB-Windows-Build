@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "payload/HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
+      - "payload/manifest.json"
       - ".github/workflows/windows-build.yml"
   workflow_dispatch:
 
@@ -19,16 +19,23 @@ jobs:
       - name: Checkout HIT source payload
         uses: actions/checkout@v4
 
-      - name: Verify and extract source archive
+      - name: Verify and extract source payload
         shell: pwsh
         run: |
-          $sourceZip = ".\payload\HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
-          if (!(Test-Path $sourceZip)) { throw "HIT source payload ZIP is missing." }
-          $expectedHash = "a55190189cfd90b471c00ea99e8a5f6ef6f9737aca181d4cb35df5898669bdba"
-          $actualHash = (Get-FileHash $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) { throw "HIT source payload SHA-256 mismatch." }
+          $manifest = Get-Content ".\payload\manifest.json" -Raw | ConvertFrom-Json
+          $parts = Get-ChildItem ".\payload" -Filter "part-*.b64" | Sort-Object Name
+          if ($parts.Count -ne [int]$manifest.parts) {
+            throw "Payload parts incomplete: found $($parts.Count), expected $($manifest.parts)"
+          }
+          $encoded = ($parts | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join ""
+          $bytes = [Convert]::FromBase64String($encoded)
+          [IO.File]::WriteAllBytes("$PWD\HIT_SOURCE_PAYLOAD.zip", $bytes)
+          $actualHash = (Get-FileHash ".\HIT_SOURCE_PAYLOAD.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $manifest.sha256.ToLowerInvariant()) {
+            throw "Source payload SHA-256 mismatch. Expected $($manifest.sha256), got $actualHash"
+          }
           New-Item -ItemType Directory -Force -Path ".\source" | Out-Null
-          Expand-Archive -Path $sourceZip -DestinationPath ".\source" -Force
+          Expand-Archive -Path ".\HIT_SOURCE_PAYLOAD.zip" -DestinationPath ".\source" -Force
 
       - name: Set up 64-bit Python 3.12
         uses: actions/setup-python@v5
