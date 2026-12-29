@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - "payload/HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
-      - ".github/workflows/windows-build.yml"
   workflow_dispatch:
 
 permissions:
@@ -24,7 +23,7 @@ jobs:
         run: |
           $sourceZip = ".\payload\HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
           if (!(Test-Path $sourceZip)) { throw "HIT source payload ZIP is missing." }
-          $expectedHash = "6a3c16b099260ac0ae7dcff132251dff3deb8c7357145eae3520001fb58a5cc9"
+          $expectedHash = "613b3a02a03cc943dec0f9adb9332ea0bc7874336560be1dd18727ba7c6c3e1e"
           $actualHash = (Get-FileHash $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualHash -ne $expectedHash) { throw "HIT source payload SHA-256 mismatch. Expected $expectedHash, got $actualHash" }
           New-Item -ItemType Directory -Force -Path ".\source" | Out-Null
@@ -57,6 +56,11 @@ jobs:
         run: |
           py -3.12 -m pip install --upgrade pip
           py -3.12 -m pip install -r requirements.txt -r requirements-test.txt pyinstaller==6.19.0
+
+      - name: Generate selected standalone vendor collectors
+        working-directory: source
+        run: |
+          py -3.12 -c "from hit.offline import build_standalone_collectors; [print('Generated:', p) for p in build_standalone_collectors('assets/offline_collectors')]"
 
       - name: Run complete HIT test suite
         working-directory: source
