@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "payload/manifest.json"
+      - "payload/HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
   workflow_dispatch:
 
 permissions:
@@ -18,23 +18,14 @@ jobs:
       - name: Checkout HIT source payload
         uses: actions/checkout@v4
 
-      - name: Verify and reconstruct source payload
+      - name: Verify and extract source payload
         shell: pwsh
         run: |
-          $manifest = Get-Content ".\payload\manifest.json" -Raw | ConvertFrom-Json
-          $parts = Get-ChildItem ".\payload" -Filter "part-*.b64" | Sort-Object Name
-          if ($parts.Count -ne [int]$manifest.parts) {
-            throw "Payload parts incomplete: found $($parts.Count), expected $($manifest.parts)"
-          }
-          $encoded = ($parts | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join ""
-          if ($encoded.Length -ne [int]$manifest.base64_chars) { throw "Payload base64 length mismatch." }
-          $bytes = [Convert]::FromBase64String($encoded)
-          $sourceZip = "$PWD\HIT_SOURCE_PAYLOAD.zip"
-          [IO.File]::WriteAllBytes($sourceZip, $bytes)
+          $sourceZip = ".\payload\HIT_LAB_v2_14_1_SOURCE_PAYLOAD.zip"
+          if (!(Test-Path $sourceZip)) { throw "HIT source payload ZIP is missing." }
+          $expectedHash = "613b3a02a03cc943dec0f9adb9332ea0bc7874336560be1dd18727ba7c6c3e1e"
           $actualHash = (Get-FileHash $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $manifest.sha256.ToLowerInvariant()) {
-            throw "Source payload SHA-256 mismatch. Expected $($manifest.sha256), got $actualHash"
-          }
+          if ($actualHash -ne $expectedHash) { throw "HIT source payload SHA-256 mismatch." }
           New-Item -ItemType Directory -Force -Path ".\source" | Out-Null
           Expand-Archive -Path $sourceZip -DestinationPath ".\source" -Force
 
@@ -51,12 +42,8 @@ jobs:
         run: |
           choco install tesseract --version=5.5.3.20260724 --yes --no-progress
           $tesseractDir = Join-Path $env:ProgramFiles "Tesseract-OCR"
-          if (!(Test-Path (Join-Path $tesseractDir "tesseract.exe"))) {
-            throw "Tesseract executable was not installed at $tesseractDir"
-          }
-          if (!(Test-Path (Join-Path $tesseractDir "tessdata\eng.traineddata"))) {
-            throw "Tesseract English language data is missing"
-          }
+          if (!(Test-Path (Join-Path $tesseractDir "tesseract.exe"))) { throw "Tesseract executable missing." }
+          if (!(Test-Path (Join-Path $tesseractDir "tessdata\eng.traineddata"))) { throw "Tesseract English language data missing." }
           "TESSERACT_DIR=$tesseractDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CI=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -90,13 +77,9 @@ jobs:
           $exe = ".\dist\HIT_Gopal_LAB_v2_14_1\HIT_Gopal_LAB_v2_14_1.exe"
           $env:HIT_SELF_TEST_REPORT = "$PWD\frozen_self_test.json"
           $process = Start-Process -FilePath $exe -ArgumentList "--self-test" -Wait -PassThru -WindowStyle Hidden
-          if ($process.ExitCode -ne 0) {
-            if (Test-Path $env:HIT_SELF_TEST_REPORT) { Get-Content $env:HIT_SELF_TEST_REPORT }
-            throw "Frozen HIT self-test failed with exit code $($process.ExitCode)"
-          }
-          Get-Content $env:HIT_SELF_TEST_REPORT
+          if ($process.ExitCode -ne 0) { if (Test-Path $env:HIT_SELF_TEST_REPORT) { Get-Content $env:HIT_SELF_TEST_REPORT }; throw "Frozen HIT self-test failed." }
           $report = Get-Content $env:HIT_SELF_TEST_REPORT -Raw | ConvertFrom-Json
-          if (!$report.ok) { throw "Frozen HIT self-test did not pass" }
+          if (!$report.ok) { throw "Frozen HIT self-test did not pass." }
 
       - name: Render all nine workspaces in the frozen EXE
         shell: pwsh
@@ -105,13 +88,9 @@ jobs:
           $exe = ".\dist\HIT_Gopal_LAB_v2_14_1\HIT_Gopal_LAB_v2_14_1.exe"
           $env:HIT_UI_TEST_REPORT = "$PWD\frozen_ui_smoke.json"
           $process = Start-Process -FilePath $exe -ArgumentList "--ui-smoke-test" -Wait -PassThru -WindowStyle Hidden
-          if ($process.ExitCode -ne 0) {
-            if (Test-Path $env:HIT_UI_TEST_REPORT) { Get-Content $env:HIT_UI_TEST_REPORT }
-            throw "Frozen HIT UI smoke test failed with exit code $($process.ExitCode)"
-          }
-          Get-Content $env:HIT_UI_TEST_REPORT
+          if ($process.ExitCode -ne 0) { if (Test-Path $env:HIT_UI_TEST_REPORT) { Get-Content $env:HIT_UI_TEST_REPORT }; throw "Frozen HIT UI smoke test failed." }
           $report = Get-Content $env:HIT_UI_TEST_REPORT -Raw | ConvertFrom-Json
-          if (!$report.ok -or $report.pages.Count -ne 9) { throw "Not all nine HIT workspaces rendered" }
+          if (!$report.ok -or $report.pages.Count -ne 9) { throw "Not all nine HIT workspaces rendered." }
 
       - name: Assemble complete Windows application ZIP
         shell: pwsh
